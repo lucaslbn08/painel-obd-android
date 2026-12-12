@@ -49,6 +49,7 @@ public class MainActivity extends Activity {
     private static final UUID SPP = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB");
     private static final int REQ_BT = 42;
     private static final int REQ_FILE = 43;
+    private static final int REQ_NOTIF = 44;
     private TextToSpeech tts;
     private boolean ttsReady;
     private ValueCallback<Uri[]> fileCb;
@@ -190,6 +191,7 @@ public class MainActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int code, String[] perms, int[] res) {
         if (code == REQ_BT) event("perm", res.length > 0 && res[0] == PackageManager.PERMISSION_GRANTED ? "granted" : "denied");
+        if (code == REQ_NOTIF) js("window.onNotifPermission && window.onNotifPermission(" + (res.length > 0 && res[0] == PackageManager.PERMISSION_GRANTED) + ")");
     }
 
     private synchronized void disconnect() {
@@ -328,6 +330,50 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void disconnect() { MainActivity.this.disconnect(); }
+
+        // ---------- lembretes e widget ----------
+        @JavascriptInterface
+        public void setReminders(String json) {
+            Reminders.saveReminders(MainActivity.this, json);
+            Reminders.schedule(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public void updateWidget(String json) {
+            Reminders.saveWidget(MainActivity.this, json);
+            Reminders.updateWidgets(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public boolean notifAllowed() { return Reminders.allowed(MainActivity.this); }
+
+        @JavascriptInterface
+        public void requestNotif() {
+            runOnUiThread(() -> {
+                if (Build.VERSION.SDK_INT >= 33) requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQ_NOTIF);
+                else if (!Reminders.allowed(MainActivity.this)) {
+                    try {
+                        Intent i = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS);
+                        i.putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName());
+                        startActivity(i);
+                    } catch (Exception ignored) { }
+                } else js("window.onNotifPermission && window.onNotifPermission(true)");
+            });
+        }
+
+        @JavascriptInterface
+        public void testNotification() {
+            Reminders.notify(MainActivity.this, 999, "Painel OBD", "As notificações estão funcionando. Os lembretes chegam por volta das 9h, mesmo com o app fechado.");
+        }
+
+        /** Pede ao Android para colocar o widget na tela inicial (Android 8+). */
+        @JavascriptInterface
+        public boolean pinWidget() {
+            if (Build.VERSION.SDK_INT < 26) return false;
+            android.appwidget.AppWidgetManager m = getSystemService(android.appwidget.AppWidgetManager.class);
+            if (m == null || !m.isRequestPinAppWidgetSupported()) return false;
+            return m.requestPinAppWidget(new android.content.ComponentName(MainActivity.this, PainelWidget.class), null, null);
+        }
 
         @JavascriptInterface
         public String saveFile2(String name, String content, String mime) {

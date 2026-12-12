@@ -15,8 +15,8 @@
   const Odo = {
     get data() { return store.json('odo', { base: null, added: 0 }); },
     value() { const o = Odo.data; const cur = Trips.current(); return o.base == null ? null : o.base + o.added + (cur ? cur.km : 0); },
-    set(km) { store.put('odo', { base: km, added: 0, at: Date.now() }); },
-    add(km) { const o = Odo.data; o.added += km; store.put('odo', o); }
+    set(km) { store.put('odo', { base: km, added: 0, at: Date.now() }); syncNative(); },
+    add(km) { const o = Odo.data; o.added += km; store.put('odo', o); syncNative(); }
   };
 
   /* ============================== VIAGENS ============================== */
@@ -202,6 +202,79 @@
         : '<div class="empty">Registre os abastecimentos para saber o consumo real e o custo por km.<br><small>Para calcular o consumo, encha o tanque e marque “Tanque cheio”.</small></div>';
       renderCalib(st);
       renderServices();
+      renderDates();
+      syncNative();
+    }
+
+    /* ---------- vencimentos por data (IPVA, licenciamento, seguro, revisão…) ---------- */
+    const DATE_PRESETS = [['IPVA', true, 30], ['Licenciamento (CRLV)', true, 30], ['Seguro do carro', true, 30], ['Revisão programada', false, 15],
+      ['Renovação da CNH', false, 60], ['Extintor (validade)', false, 30], ['Outro', false, 15]];
+    const dates = () => store.json('dates', []).sort((a, b) => a.date.localeCompare(b.date));
+    const daysTo = iso => Math.round((new Date(iso + 'T12:00:00') - new Date(today() + 'T12:00:00')) / 86400000);
+    const whenTxt = d => (d === 0 ? 'vence hoje' : d === 1 ? 'vence amanhã' : d > 1 ? `vence em ${d} dias` : d === -1 ? 'venceu ontem' : `venceu há ${-d} dias`);
+    function dateState(x) { const d = daysTo(x.date); return d < 0 ? 'over' : d <= (x.lead || 15) ? 'soon' : 'ok'; }
+    function renderDates() {
+      const l = dates();
+      $('dates-list').innerHTML = l.length ? l.map(x => {
+        const d = daysTo(x.date), st = dateState(x);
+        return `<div class="maint ${st} date-it" data-id="${x.id}">
+          <div class="mh"><b>${esc(x.name)}</b><span class="pill ${st === 'over' ? 'bad' : st === 'soon' ? 'inc' : 'ok'}">${st === 'over' ? 'VENCIDO' : st === 'soon' ? 'EM BREVE' : 'EM DIA'}</span></div>
+          <div class="mf" style="margin-top:6px"><small>${whenTxt(d)} · ${dateBR(x.date)}${x.amount ? ' · ' + money(x.amount) : ''}${x.yearly ? ' · todo ano' : ''} · aviso ${x.lead || 15} dias antes</small>
+          <button class="btn mini" data-paid="${x.id}">${x.yearly ? 'Pago' : 'Feito'}</button></div></div>`;
+      }).join('') : '<div class="empty">Cadastre IPVA, licenciamento, seguro e revisão: o celular avisa antes de vencer, mesmo com o app fechado.</div>';
+    }
+    async function editDate(x) {
+      const isNew = !x;
+      if (isNew) {
+        const p = await form('Novo vencimento', [{ key: 'preset', label: 'O que vence?', type: 'select', value: 0, options: DATE_PRESETS.map((p, i) => [i, p[0]]) }], { submit: 'Continuar' });
+        if (!p) return;
+        const pr = DATE_PRESETS[p.preset];
+        x = { id: uid(), name: pr[0] === 'Outro' ? '' : pr[0], yearly: pr[1], lead: pr[2], date: '' };
+      }
+      const v = await form(isNew ? 'Novo vencimento' : 'Editar vencimento', [
+        { key: 'name', label: 'Nome', type: 'text', value: x.name, required: true },
+        { key: 'date', label: 'Data de vencimento', type: 'date', value: x.date, required: true },
+        { key: 'amount', label: 'Valor (opcional)', type: 'number', value: x.amount, suffix: 'R$', hint: 'Ao marcar como pago, o valor pode ir para o relatório de gastos.' },
+        { key: 'lead', label: 'Avisar com antecedência de', type: 'select', value: x.lead || 15, options: [[60, '60 dias'], [30, '30 dias'], [15, '15 dias'], [7, '7 dias'], [3, '3 dias']] },
+        { key: 'yearly', label: 'Repete todo ano', type: 'toggle', value: !!x.yearly }
+      ], { extra: isNew ? [] : [['Excluir', 'danger', 'del']] });
+      if (!v) return;
+      const l = store.json('dates', []).filter(y => y.id !== x.id);
+      if (v._action !== 'del') l.push({ id: x.id, name: v.name, date: v.date, amount: v.amount || null, lead: +v.lead || 15, yearly: !!v.yearly });
+      store.put('dates', l); render();
+      if (isNew && v._action === 'ok') askNotif();
+    }
+    async function paidDate(id) {
+      const l = store.json('dates', []), x = l.find(y => y.id === id); if (!x) return;
+      const next = x.yearly ? (() => { const d = new Date(x.date + 'T12:00:00'); d.setFullYear(d.getFullYear() + 1); return d.toISOString().slice(0, 10); })() : '';
+      const v = await form(`${x.name}: ${x.yearly ? 'pago' : 'feito'}`, [
+        { key: 'total', label: 'Valor pago', type: 'number', value: x.amount, suffix: 'R$' },
+        { key: 'reg', label: 'Lançar no relatório de gastos', type: 'toggle', value: true, hint: 'Entra em “Serviços e despesas” com a data de hoje.' },
+        { key: 'next', label: x.yearly ? 'Próximo vencimento' : 'Próximo vencimento (deixe vazio para encerrar)', type: 'date', value: next }
+      ], { submit: 'Confirmar' });
+      if (!v) return;
+      if (v.reg && v.total > 0) {
+        const s = store.json('services', []);
+        s.push({ id: uid(), date: today(), km: Odo.value() != null ? Math.round(Odo.value()) : null, desc: x.name, total: v.total, place: '', kind: 'despesa' });
+        store.put('services', s);
+      }
+      const rest = l.filter(y => y.id !== id);
+      if (v.next) rest.push({ ...x, date: v.next, amount: v.total || x.amount });
+      store.put('dates', rest); render();
+      toast(v.next ? `Próximo vencimento: ${dateBR(v.next)}` : 'Registrado');
+    }
+    $('btn-date-add').onclick = () => editDate();
+    $('dates-list').addEventListener('click', e => {
+      const p = e.target.closest('[data-paid]'); if (p) { paidDate(p.dataset.paid); return; }
+      const r = e.target.closest('.date-it'); if (r) editDate(store.json('dates', []).find(y => y.id === r.dataset.id));
+    });
+    function dueDates() { return dates().map(x => [x, dateState(x), daysTo(x.date)]).filter(([, s]) => s !== 'ok'); }
+    async function askNotif() {
+      const B = U.BT;
+      if (!B || typeof B.notifAllowed !== 'function' || B.notifAllowed()) return;
+      if (store.get('notifAsked')) return;
+      store.set('notifAsked', '1');
+      if ((await dialog('Avisar no celular?', 'Para lembrar dos vencimentos mesmo com o app fechado, o Painel OBD precisa da permissão de notificações.', [['Agora não', ''], ['Permitir', 'accent']])) === 1) B.requestNotif();
     }
 
     /* ---------- serviços e despesas (histórico) ---------- */
@@ -406,6 +479,7 @@
     });
 
     function dueList() { return items().map(it => [it, maintStatus(it)]).filter(([, s]) => s.state !== 'ok'); }
+    function itemsAll() { return items(); }
     function fuelCsv() {
       const st = fuelStats();
       return csv(['Data', 'Hodômetro (km)', 'Litros', 'Valor pago (R$)', 'Preço por litro (R$)', 'Combustível', 'Tanque cheio', 'Consumo real (km/L)', 'Custo por km (R$)'],
@@ -418,10 +492,45 @@
     $('btn-fuel-csv').onclick = () => exportOne('abastecimentos', fuelCsv());
     $('btn-maint-csv').onclick = () => exportOne('manutencoes', maintCsv());
     on('pane', id => { if (id === 'garage-pane') render(); });
-    return { render, lastPrice, dueList, fuelCsv, maintCsv, servicesCsv, maintStatus, leftText, importDrivvo, fuels, services, fuelStats };
+    return { render, lastPrice, dueList, dueDates, dates, daysTo, whenTxt, fuelCsv, maintCsv, servicesCsv, maintStatus, leftText, importDrivvo, fuels, services, fuelStats, itemsAll, askNotif };
   })();
   window.Garage = Garage;
 
+
+
+  /* ============================== NOTIFICAÇÕES E WIDGET (Android) ============================== */
+  const MESES = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'];
+  var syncT = null; // var: pode ser chamado antes desta linha (hodômetro na inicialização)
+  function syncNative() { clearTimeout(syncT); syncT = setTimeout(doSync, 400); }
+  function buildNative() {
+    const G = window.Garage; if (!G) return null;
+    const items = [];
+    for (const x of G.dates()) items.push({ id: 'd-' + x.id, title: x.name, text: x.amount ? money(x.amount) : '', date: x.date, lead: [x.lead || 15, 7, 1] });
+    const maint = G.itemsAll().map(it => [it, G.maintStatus(it)]).filter(([, s]) => s.state !== 'ok');
+    for (const [it, s] of maint) items.push({ id: 'm-' + it.id, title: 'Manutenção: ' + it.name, text: G.leftText(s), state: s.state });
+    // widget
+    const now = new Date(), ym = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    const monthCost = G.fuels().filter(e => e.date.startsWith(ym)).reduce((s, e) => s + (e.total || 0), 0) + G.services().filter(e => e.date.startsWith(ym)).reduce((s, e) => s + (e.total || 0), 0);
+    const pairs = Object.values(G.fuelStats()), lastPair = pairs.sort((a, b) => a.to.km - b.to.km)[pairs.length - 1];
+    const price = G.lastPrice();
+    const next = [];
+    const over = [...G.dates().map(x => ({ title: x.name, date: x.date, k: G.daysTo(x.date) })), ...maint.map(([it, s]) => ({ title: it.name, text: G.leftText(s), k: s.state === 'over' ? -1 : 20 }))]
+      .sort((a, b) => a.k - b.k);
+    for (const n of over.slice(0, 2)) next.push(n.date ? { title: n.title, date: n.date } : { title: n.title, text: n.text });
+    const odo = Odo.value();
+    return {
+      reminders: { items },
+      widget: { odo: odo != null ? fmtInt(odo) + ' km' : 'defina na Garagem', monthLabel: 'Gasto em ' + MESES[now.getMonth()], month: moneyShort(monthCost),
+        kml: [lastPair ? `Consumo real ${fmt(lastPair.kml, 1)} km/L` : '', price ? `litro ${money(price)}` : ''].filter(Boolean).join(' · '), next }
+    };
+  }
+  function doSync() {
+    const B = U.BT, d = buildNative(); if (!d) return;
+    window.__native = d; // para os testes
+    try { if (B && B.setReminders) B.setReminders(JSON.stringify(d.reminders)); if (B && B.updateWidget) B.updateWidget(JSON.stringify(d.widget)); } catch (_) {}
+  }
+  setTimeout(syncNative, 1500);
+  setInterval(syncNative, 300000);
 
   /* ============================== RELATÓRIO DE GASTOS ============================== */
   const Gastos = (() => {
@@ -604,7 +713,17 @@
       }
     });
     function checkMaint() {
-      const due = Garage.dueList(); if (!due.length) return;
+      const dd = Garage.dueDates();
+      const due = Garage.dueList(); if (!due.length && !dd.length) return;
+      if (dd.length) {
+        const day0 = today(); if (store.get('maintAlertDay') === day0) return;
+        const [x, , d] = dd[0];
+        if (!due.length) {
+          store.set('maintAlertDay', day0);
+          alert('maint', `${x.name}: ${Garage.whenTxt(d)}${dd.length > 1 ? ` (+${dd.length - 1})` : ''}`, d < 0 ? 'danger' : 'warn', `Lembrete: ${x.name}, ${Garage.whenTxt(d)}`);
+          return;
+        }
+      }
       const day = today(); if (store.get('maintAlertDay') === day) return;
       store.set('maintAlertDay', day);
       const [it, s] = due.sort((x, y) => (x[1].state === 'over' ? -1 : 1))[0];
@@ -851,6 +970,13 @@
         ${num('alerts.speed', 'Velocidade acima de', a.speed, 'km/h', '0 desliga.')}
         <div class="field"><button class="btn" id="btn-alert-test">Testar alerta</button></div>
       </div>
+      <div class="section-title">Notificações e widget</div>
+      <div class="card form-card">
+        <div class="field"><span>Lembretes no celular</span><small>${!U.BT || !U.BT.notifAllowed ? 'Disponível no app Android.' : U.BT.notifAllowed() ? 'Permitidos. Os avisos de vencimentos e manutenção chegam por volta das 9h, mesmo com o app fechado.' : 'Ainda não permitidos: sem isso o celular não consegue avisar dos vencimentos.'}</small>
+          <div class="actions" style="margin-top:8px">${U.BT && U.BT.notifAllowed && !U.BT.notifAllowed() ? '<button class="btn mini accent" id="btn-notif">Permitir notificações</button>' : ''}<button class="btn mini" id="btn-notif-test">Testar notificação</button></div></div>
+        <div class="field"><span>Widget na tela inicial</span><small>Mostra hodômetro, gasto do mês, consumo e os próximos vencimentos.</small>
+          <div class="actions" style="margin-top:8px"><button class="btn mini accent" id="btn-widget">Adicionar widget</button></div></div>
+      </div>
       <div class="section-title">Conexão</div>
       <div class="card form-card">
         ${tog('autoConnect', 'Conectar automaticamente', settings.autoConnect, 'Ao abrir o app (e se a conexão cair), tenta o último adaptador usado.')}
@@ -885,6 +1011,14 @@
   $('settings-pane').addEventListener('click', async e => {
     const id = e.target.id;
     if (id === 'btn-alert-test') Alerts.test();
+    if (id === 'btn-notif') { window.onNotifPermission = ok => { toast(ok ? 'Notificações permitidas' : 'Permissão negada: libere em Configurações > Apps > Painel OBD'); renderSettings(); syncNative(); }; U.BT.requestNotif(); }
+    if (id === 'btn-notif-test') { if (U.BT && U.BT.testNotification) { if (U.BT.notifAllowed && !U.BT.notifAllowed()) toast('Permita as notificações primeiro'); else { U.BT.testNotification(); toast('Notificação enviada'); } } else toast('Disponível no app Android'); }
+    if (id === 'btn-widget') {
+      syncNative();
+      const ok = U.BT && U.BT.pinWidget && U.BT.pinWidget();
+      if (!ok) dialog('Adicionar widget', 'Na tela inicial do celular:\n\n1. Segure o dedo numa área vazia.\n2. Toque em “Widgets”.\n3. Procure “Painel OBD” e arraste para a tela.');
+      else toast('Confirme na janela do Android para colocar o widget');
+    }
     if (id === 'btn-vauto') { App.resetAutoVoltage(true); toast('Vai aprender de novo: deixe o motor ligado e quente por uns 2 minutos'); renderSettings(); }
     if (id === 'btn-vmanual') App.calibrateBattery();
     if (id === 'btn-forget') { store.set('device', ''); store.set('deviceName', ''); renderSettings(); toast('Adaptador esquecido'); }
@@ -893,7 +1027,7 @@
     if (id === 'btn-export-all') exportAll();
     if (id === 'btn-import2') $('import-file').click();
     if (id === 'btn-wipe' && (await dialog('Apagar todos os dados?', 'Viagens, abastecimentos, serviços, manutenções, testes, hodômetro e ajustes serão apagados deste celular. Faça um backup antes se quiser guardar.', [['Cancelar', ''], ['Apagar tudo', 'danger']])) === 1) {
-      ['trips', 'tripCur', 'fuelLogs', 'maint', 'services', 'odo', 'perf', 'settings', 'vcal', 'vauto', 'maintAlertDay'].forEach(k => localStorage.removeItem(k));
+      ['trips', 'tripCur', 'fuelLogs', 'maint', 'services', 'dates', 'odo', 'perf', 'settings', 'vcal', 'vauto', 'maintAlertDay'].forEach(k => localStorage.removeItem(k));
       location.reload();
     }
   });
@@ -901,7 +1035,7 @@
   on('pane', id => { if (id === 'settings-pane') renderSettings(); });
 
   /* ============================== EXPORTAR E BACKUP ============================== */
-  const KEYS = ['settings', 'trips', 'fuelLogs', 'maint', 'services', 'vauto', 'odo', 'perf', 'vcal', 'device', 'deviceName'];
+  const KEYS = ['settings', 'trips', 'fuelLogs', 'maint', 'services', 'dates', 'vauto', 'odo', 'perf', 'vcal', 'device', 'deviceName'];
   async function exportOne(name, text) {
     const file = `${name}_${stamp()}.csv`;
     const where = await Files.save(file, text, 'text/csv');
@@ -934,5 +1068,5 @@
     r.readAsText(file);
   }
 
-  window.Features = { Trips, Garage, Gastos, Alerts, Perf, Hud, Report, Odo, backup, exportAll };
+  window.Features = { syncNative, Trips, Garage, Gastos, Alerts, Perf, Hud, Report, Odo, backup, exportAll };
 })();
