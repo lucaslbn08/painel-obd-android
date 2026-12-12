@@ -294,3 +294,12 @@ nav button.active svg { filter: drop-shadow(0 0 6px rgba(31, 212, 255, .5)); }
 }
 
 .import-btn { width: 100%; margin-top: 10px; padding: 12px; border: 1px dashed var(--accent-dark); color: var(--accent); background: transparent; }
+
+.seg.wrap { flex-wrap: wrap; }
+.seg.wrap button { flex: 1 0 30%; padding: 9px 4px; font-size: 13px; }
+.chart-card { padding: 10px 8px 6px; }
+.chart-card canvas { width: 100%; height: 190px; display: block; }
+.legend { font-size: 10.5px; font-weight: 600; color: var(--muted); text-transform: none; letter-spacing: 0; }
+.legend i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin: 0 3px 0 8px; vertical-align: -1px; }
+.field .inp input.calc { color: var(--accent); }
+.stats b.num { font-size: 17px; }

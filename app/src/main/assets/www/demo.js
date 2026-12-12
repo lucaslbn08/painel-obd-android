@@ -4,6 +4,8 @@
     0x14, 0x15, 0x1C, 0x1F, 0x21, 0x2F, 0x30, 0x31, 0x33, 0x3C, 0x42, 0x43, 0x44, 0x45,
     0x46, 0x47, 0x49, 0x4A, 0x4C, 0x51, 0x52, 0x5C, 0x5E];
   const VIN = '9BWZZZ377VT004251';
+  // #demo-vlearn: imita carro sem tensão na central (como Civic 2005), para testar a correção automática
+  const SUP = () => (/vlearn/.test(location.hash) ? SUPPORTED.filter(p => p !== 0x42) : SUPPORTED);
   const rnd = (a, b) => a + Math.random() * (b - a);
   const h2 = n => n.toString(16).toUpperCase().padStart(2, '0');
 
@@ -32,8 +34,8 @@
     }
     bitmap(base) {
       let bits = 0;
-      for (const p of SUPPORTED) if (p > base && p <= base + 32) bits = (bits | (1 << (32 - (p - base)))) >>> 0;
-      if (SUPPORTED.some(p => p > base + 32)) bits = (bits | 1) >>> 0;
+      for (const p of SUP()) if (p > base && p <= base + 32) bits = (bits | (1 << (32 - (p - base)))) >>> 0;
+      if (SUP().some(p => p > base + 32)) bits = (bits | 1) >>> 0;
       return bits.toString(16).toUpperCase().padStart(8, '0');
     }
     raw(pid, s) {
@@ -76,13 +78,13 @@
       if (cmd.startsWith('01') && cmd.length >= 4) {
         const pid = parseInt(cmd.slice(2, 4), 16);
         if (pid % 0x20 === 0) return '41' + h2(pid) + this.bitmap(pid);
-        const r = SUPPORTED.includes(pid) ? this.raw(pid, this.state()) : null;
+        const r = SUP().includes(pid) ? this.raw(pid, this.state()) : null;
         return r ? '41' + h2(pid) + r.map(h2).join('') : 'NO DATA';
       }
       if (cmd.startsWith('02') && cmd.length >= 6) {
         const pid = parseInt(cmd.slice(2, 4), 16);
         if (pid === 0x02) return '420200' + (this.stored.length ? DTC.encodeDtc(this.stored[0]).map(h2).join('') : '0000');
-        const r = SUPPORTED.includes(pid) && this.stored.length ? this.raw(pid, this.state()) : null;
+        const r = SUP().includes(pid) && this.stored.length ? this.raw(pid, this.state()) : null;
         return r ? '42' + h2(pid) + '00' + r.map(h2).join('') : 'NO DATA';
       }
       if (cmd === '03') return this.dtcResp('43', this.stored);

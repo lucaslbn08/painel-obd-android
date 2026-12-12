@@ -93,7 +93,8 @@
         let html = `<span>${esc(f.label)}</span>`;
         if (f.type === 'select') html += `<select>${f.options.map(([v, l]) => `<option value="${esc(v)}"${String(v) === String(f.value) ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
         else if (f.type === 'toggle') html += `<input type="checkbox"${f.value ? ' checked' : ''}><i class="sw"></i>`;
-        else html += `<div class="inp"><input type="${f.type === 'date' ? 'date' : 'text'}" ${f.type === 'number' ? 'inputmode="decimal"' : ''} value="${esc(f.value == null ? '' : (f.type === 'number' ? String(f.value).replace('.', ',') : f.value))}" placeholder="${esc(f.placeholder || '')}">${f.suffix ? `<em>${esc(f.suffix)}</em>` : ''}</div>`;
+        else html += `<div class="inp"><input type="${f.type === 'date' ? 'date' : 'text'}" ${f.type === 'number' ? 'inputmode="decimal"' : ''} ${f.list ? `list="dl-${f.key}"` : ''} value="${esc(f.value == null ? '' : (f.type === 'number' ? String(f.value).replace('.', ',') : f.value))}" placeholder="${esc(f.placeholder || '')}">${f.suffix ? `<em>${esc(f.suffix)}</em>` : ''}</div>` +
+          (f.list ? `<datalist id="dl-${f.key}">${f.list.map(o => `<option value="${esc(o)}">`).join('')}</datalist>` : '');
         if (f.hint) html += `<small>${esc(f.hint)}</small>`;
         row.innerHTML = html;
         box.append(row);
@@ -117,13 +118,14 @@
         actions.append(b);
       }
       box.append(actions);
+      if (opts.setup) { const els = {}; for (const k in inputs) els[k] = inputs[k][1]; opts.setup(els); }
       $('form-wrap').classList.add('show');
     });
   }
   $('form-wrap').addEventListener('click', e => { if (e.target.id === 'form-wrap' && formDone) formDone(null); });
 
   /* ---------- navegação ---------- */
-  const SUB = ['garage-pane', 'perf-pane', 'ready-pane', 'veh-pane', 'term-pane', 'custom-pane', 'settings-pane'];
+  const SUB = ['gastos-pane', 'garage-pane', 'perf-pane', 'ready-pane', 'veh-pane', 'term-pane', 'custom-pane', 'settings-pane'];
   let pane = 'dash-pane';
   function show(id) {
     pane = id;

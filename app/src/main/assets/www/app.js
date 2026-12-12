@@ -8,37 +8,95 @@
   const has = p => S.supported.includes(p);
 
   /* ================= bateria ================= */
-  // O ATRV é medido pelo adaptador; nos clones costuma vir 0,3 a 0,8 V abaixo do real (diodo de proteção).
-  // 1) usa a tensão da central (PID 42) quando existe; 2) senão o ATRV com a calibração do usuário.
+  // O ATRV é medido pelo próprio adaptador. Nos clones ele costuma vir 0,3 a 0,9 V abaixo do real
+  // (há um diodo de proteção no caminho). Ordem de prioridade:
+  //  1) tensão informada pela central do motor (PID 42), quando o carro tem;
+  //  2) calibração manual com multímetro (opcional);
+  //  3) correção AUTOMÁTICA: com o motor ligado, quente e em marcha lenta/rodando, o regulador do
+  //     alternador segura ~14,2 V. O app mede a diferença uma vez, guarda e depois CONGELA a correção
+  //     (assim, se um dia o alternador falhar, a queda continua aparecendo).
+  const ALT_REF = 14.2;
   let vcal = parseFloat(store.get('vcal')) || 1;
-  const atrv = () => (typeof S.values.V === 'number' ? S.values.V * vcal : null);
+  let vauto = store.json('vauto', { offset: 0, done: false, samples: [], at: null, suspect: false });
+  let runningSince = null;
+  const rawV = () => (typeof S.values.V === 'number' ? S.values.V : null);
+  function correctV(raw) {
+    if (raw == null) return null;
+    if (vcal !== 1) return raw * vcal;
+    if (vauto.done) return raw + vauto.offset;
+    return raw;
+  }
+  const atrv = () => correctV(rawV());
+  function vMode() { return vcal !== 1 ? 'calibrada' : vauto.done ? (vauto.offset ? 'auto' : 'adaptador') : 'aprendendo'; }
   function battery() {
     const ecu = num(0x42);
     if (ecu != null && ecu > 5) return [ecu, 'central'];
     const v = atrv();
-    return v != null ? [v, vcal !== 1 ? 'calibrada' : 'adaptador'] : [null, ''];
+    return v != null ? [v, vMode()] : [null, ''];
   }
+  const median = a => { const b = a.slice().sort((x, y) => x - y); const m = b.length >> 1; return b.length % 2 ? b[m] : (b[m - 1] + b[m]) / 2; };
+  /** Coleta leituras do ATRV nas condições certas e calcula a correção automática uma única vez. */
+  function learnVoltage(batch) {
+    const rpm = num(0x0C);
+    if (rpm != null && rpm > 500) runningSince = runningSince || Date.now(); else runningSince = null;
+    if (vauto.done || vcal !== 1 || !('V' in batch) || S.demo && !/vlearn/.test(location.hash)) return;
+    if (num(0x42) != null) return;                       // a central já informa a tensão real
+    const ect = num(0x05, 0x67), raw = rawV();
+    const warm = ect != null ? ect >= 70 : (runningSince && Date.now() - runningSince > 300000);
+    if (raw == null || !runningSince || Date.now() - runningSince < 60000 || !warm || rpm < 650 || rpm > 3200) return;
+    vauto.samples.push(Math.round(raw * 100) / 100);
+    if (vauto.samples.length % 10 === 0) store.put('vauto', vauto);
+    if (vauto.samples.length < 60) return;                // ~2 min de leituras
+    const med = median(vauto.samples), off = ALT_REF - med;
+    vauto.samples = [];
+    if (off > 1.2) {
+      // leitura baixa demais para ser só o erro do adaptador: pode ser alternador fraco de verdade
+      vauto = { offset: 0, done: true, suspect: true, med, at: Date.now(), samples: [] };
+      store.put('vauto', vauto);
+      emit('vsuspect', med);
+      dialog('Tensão baixa com o motor ligado',
+        `Com o motor ligado o adaptador leu em média ${fmt(med, 1)} V. O normal é entre 13,5 e 14,7 V.\n\n` +
+        'Isso é baixo demais para ser só erro do adaptador, então o app NÃO aplicou correção automática. Pode ser alternador, regulador de tensão ou correia com problema: vale verificar.\n\nSe quiser tentar de novo depois, vá em Mais → Ajustes → Bateria.');
+      return;
+    }
+    vauto = { offset: Math.round(Math.max(-0.4, off) * 100) / 100, done: true, suspect: false, med, at: Date.now(), samples: [] };
+    store.put('vauto', vauto);
+    toast(vauto.offset ? `Bateria: correção automática de ${vauto.offset > 0 ? '+' : ''}${fmt(vauto.offset, 2)} V aplicada` : 'Bateria: a leitura do adaptador já está certa', 6000);
+    updateDash();
+  }
+  function voltageStatus() {
+    if (num(0x42) != null) return 'Este carro informa a tensão pela central do motor: a leitura é a real, sem correção.';
+    if (vcal !== 1) return `Calibração manual ativa (${fmt((vcal - 1) * 100, 1)}%).`;
+    if (vauto.done && vauto.suspect) return `Correção automática não aplicada: com o motor ligado a leitura média foi ${fmt(vauto.med, 1)} V, baixa demais (verifique o alternador).`;
+    if (vauto.done) return `Correção automática: ${vauto.offset >= 0 ? '+' : ''}${fmt(vauto.offset, 2)} V, aprendida em ${new Date(vauto.at).toLocaleDateString('pt-BR')}.`;
+    return `Aprendendo a correção automática: ${Math.round((vauto.samples.length / 60) * 100)}%. Precisa de uns 2 minutos com o motor ligado e quente.`;
+  }
+  function resetAutoVoltage(clearManual) { if (clearManual) { vcal = 1; store.set('vcal', '1'); } vauto = { offset: 0, done: false, samples: [], at: null, suspect: false }; store.put('vauto', vauto); updateDash(); }
   const engineRunning = () => (num(0x0C) || 0) > 250;
   function batteryState(v) {
     if (v == null) return 'none';
     const running = engineRunning();
     return v > 15.2 ? 'danger' : running ? (v < 12.5 ? 'danger' : v < 13.2 ? 'warn' : 'ok') : (v < 11.8 ? 'danger' : v < 12.2 ? 'warn' : 'ok');
   }
+  /** Toque no bloco Bateria: mostra de onde vem a leitura e as opções */
   async function calibrateBattery() {
-    const raw = typeof S.values.V === 'number' ? S.values.V : null;
-    if (raw == null) { toast('Conecte ao adaptador para calibrar a tensão'); return; }
-    const src = battery()[1];
-    const r = await dialog('Calibrar tensão da bateria',
-      `Leitura do adaptador agora: ${fmt(raw * vcal, 2)} V${vcal !== 1 ? ' (já calibrada)' : ''}.\n` +
-      (src === 'central' ? 'Obs.: este carro informa a tensão pela central, e é ela que aparece no painel. A calibração vale só para a leitura do adaptador.\n' : '') +
-      '\nMeça a bateria com um multímetro (nos polos da bateria) e digite o valor real, no mesmo momento, sem desligar nada:',
-      [['Cancelar', ''], ['Zerar', ''], ['Salvar', 'accent']], { placeholder: 'Ex.: 12,6', value: '' });
-    if (r.i === 1) { vcal = 1; store.set('vcal', '1'); toast('Calibração removida'); }
-    if (r.i === 2) {
-      const real = U.parseNum(r.value);
-      if (!(real > 8 && real < 17)) { toast('Valor inválido. Digite algo entre 8 e 17 V.'); return; }
-      vcal = real / raw; store.set('vcal', String(vcal));
-      toast(`Calibrado: correção de ${(real - raw >= 0 ? '+' : '') + fmt(real - raw, 2)} V`);
+    const raw = rawV();
+    const i = await dialog('Tensão da bateria',
+      voltageStatus() + (raw != null ? `\n\nLeitura bruta do adaptador agora: ${fmt(raw, 2)} V · mostrado: ${fmt(battery()[0], 2)} V.` : '') +
+      '\n\nA correção é feita sozinha: não precisa de multímetro. Se tiver um e quiser máxima precisão, pode calibrar manualmente.',
+      [['Fechar', ''], ['Refazer automática', ''], ['Usar multímetro', 'accent']]);
+    if (i === 1) { vcal = 1; store.set('vcal', '1'); resetAutoVoltage(); toast('Correção automática reiniciada: deixe o motor ligado e quente por uns 2 minutos'); }
+    if (i === 2) {
+      if (raw == null) { toast('Conecte ao adaptador para calibrar'); return; }
+      const r = await dialog('Calibrar com multímetro', 'Meça nos polos da bateria e digite o valor real, no mesmo momento, sem desligar nada:',
+        [['Cancelar', ''], ['Remover manual', ''], ['Salvar', 'accent']], { placeholder: 'Ex.: 12,6', value: '' });
+      if (r.i === 1) { vcal = 1; store.set('vcal', '1'); toast('Calibração manual removida'); }
+      if (r.i === 2) {
+        const real = U.parseNum(r.value);
+        if (!(real > 8 && real < 17)) { toast('Valor inválido. Digite algo entre 8 e 17 V.'); return; }
+        vcal = real / raw; store.set('vcal', String(vcal));
+        toast(`Calibrado: correção de ${(real - raw >= 0 ? '+' : '') + fmt(real - raw, 2)} V`);
+      }
     }
     updateDash();
   }
@@ -108,7 +166,7 @@
     maf: { label: 'Fluxo de ar', short: 'FLUXO AR', unit: 'g/s', d: 1, pids: [0x10, 0x0B, 0x0C], get: () => airFlow()[0], g: { min: 0, max: 100, major: 25, minor: 5 } },
     baro: { label: 'Pressão barométrica', short: 'BAROM.', unit: 'kPa', d: 0, pids: [0x33], get: () => num(0x33), g: { min: 60, max: 110, major: 10, minor: 2 } },
     adv: { label: 'Avanço de ignição', short: 'AVANÇO', unit: '°', d: 1, pids: [0x0E], get: () => num(0x0E), g: { min: -10, max: 50, major: 20, minor: 4 } },
-    bat: { label: 'Bateria', short: 'BATERIA', unit: 'V', d: 1, pids: [0x42], get: () => battery()[0], g: { min: 10, max: 16, major: 2, minor: 4, lowRed: 11.8, redFrom: 15.2 }, state: v => batteryState(v) },
+    bat: { label: 'Bateria', short: 'BATERIA', unit: 'V', d: 1, pids: [], always: true, get: () => battery()[0], g: { min: 10, max: 16, major: 2, minor: 4, lowRed: 11.8, redFrom: 15.2 }, state: v => batteryState(v) },
     cons: { label: 'Consumo instantâneo', short: 'CONSUMO', unit: 'km/L', d: 1, pids: [0x5E, 0x10, 0x0B, 0x0C, 0x0D, 0x0F], get: () => (consumptionNow() || {}).v, unitFn: () => (consumptionNow() || {}).unit || 'km/L', g: { min: 0, max: 30, major: 10, minor: 5 } },
     lph: { label: 'Consumo por hora', short: 'L/HORA', unit: 'L/h', d: 2, pids: [0x5E, 0x10, 0x0B, 0x0C], get: () => fuelRate(), g: { min: 0, max: 20, major: 5, minor: 5 } },
     tripavg: { label: 'Média da viagem', short: 'MÉDIA', unit: 'km/L', d: 1, pids: [], get: () => { const t = TRIP(); return t && t.fuel > 0.02 && t.km > 0.2 ? t.km / t.fuel : null; }, g: { min: 0, max: 25, major: 5, minor: 5 } },
@@ -126,7 +184,7 @@
     egr: { label: 'EGR comandada', short: 'EGR', unit: '%', d: 0, pids: [0x2C], get: () => num(0x2C), g: { min: 0, max: 100, major: 25, minor: 5 } },
     runtime: { label: 'Motor ligado há', short: 'LIGADO HÁ', unit: '', d: 0, pids: [0x1F], get: () => num(0x1F), text: v => [v / 3600, (v % 3600) / 60, v % 60].map(x => String(Math.floor(x)).padStart(2, '0')).join(':') }
   };
-  const available = id => { const m = M[id]; if (!m) return false; if (!m.pids.length) return true; return m.pids.some(has); };
+  const available = id => { const m = M[id]; if (!m) return false; if (m.always || !m.pids.length) return true; return m.pids.some(has); };
 
   /* ================= painel (montado conforme a personalização) ================= */
   const G = {
@@ -338,7 +396,7 @@
     $('pid-list').innerHTML = S.supported.map(p => `0x${OBD.hex2(p)}  ${esc(OBD.nameOf(p))}`).join('<br>');
     $('data-count').textContent = `${S.supported.length} parâmetros · toque num deles para ver o gráfico`;
     const rows = S.supported.slice().sort((a, b) => OBD.groupOf(a).localeCompare(OBD.groupOf(b)) || a - b);
-    const calc = `<div class="row" data-pid="V"><div class="n"><b>Tensão na tomada OBD (adaptador)</b><small>Elétrica · ATRV${vcal !== 1 ? ' · calibrada' : ''}</small></div><div class="val"><b class="num" id="dv-V">…</b><span class="u">V</span><small class="num" id="dm-V"></small></div></div>` +
+    const calc = `<div class="row" data-pid="V"><div class="n"><b>Tensão na tomada OBD (adaptador)</b><small>Elétrica · ATRV · ${vMode()}</small></div><div class="val"><b class="num" id="dv-V">…</b><span class="u">V</span><small class="num" id="dm-V"></small></div></div>` +
       `<div class="row" data-pid="LPH"><div class="n"><b>Consumo calculado</b><small>Combustível · ${has(0x5E) ? 'informado pela central' : has(0x10) ? 'pelo sensor de fluxo de ar' : 'pela pressão do coletor e cilindrada'}</small></div><div class="val"><b class="num" id="dv-LPH">…</b><span class="u">L/h</span><small class="num" id="dm-LPH"></small></div></div>`;
     $('data-list').innerHTML = calc + rows.map(p => `<div class="row" data-pid="${p}"><div class="n"><b>${esc(OBD.nameOf(p))}</b><small>${esc(OBD.groupOf(p))} · 0x${OBD.hex2(p)}</small></div><div class="val"><b class="num" id="dv-${p}">…</b><span class="u">${esc(OBD.unitOf(p))}</span><small class="num" id="dm-${p}"></small></div></div>`).join('');
     markUnavailable();
@@ -367,6 +425,7 @@
       if (typeof val === 'number') pushHist(pid, ts, val);
       if (U.pane === 'data-pane') updateRow(pid);
     }
+    learnVoltage(batch);
     const lph = fuelRate();
     if (lph != null && (batch[0x0C] || batch[0x10] || batch[0x0B] || batch[0x5E])) { pushHist('LPH', ts, lph); if (U.pane === 'data-pane') updateRow('LPH'); }
     updateDash();
@@ -388,7 +447,7 @@
     if (pid === 'V') {
       const x = atrv();
       v.textContent = x == null ? '—' : fmt(x, 2);
-      if (mm) $('dm-V').textContent = `mín ${fmt(mm[0] * vcal, 2)} · máx ${fmt(mm[1] * vcal, 2)}`;
+      if (mm) $('dm-V').textContent = `mín ${fmt(correctV(mm[0]), 2)} · máx ${fmt(correctV(mm[1]), 2)}`;
       return;
     }
     if (pid === 'LPH') {
@@ -420,7 +479,7 @@
     S.chartLast = Date.now();
     const p = S.chartPid;
     if (p == null) { chart.set('', '', null); return; }
-    if (p === 'V') chart.set('Tensão na tomada OBD', 'V', (S.history.V || []).map(([t, x]) => [t, x * vcal]));
+    if (p === 'V') chart.set('Tensão na tomada OBD', 'V', (S.history.V || []).map(([t, x]) => [t, correctV(x)]));
     else if (p === 'LPH') chart.set('Consumo calculado', 'L/h', S.history.LPH);
     else chart.set(OBD.nameOf(p), OBD.unitOf(p), S.history[p]);
     if (force) { S.supported.forEach(updateRow); updateRow('V'); updateRow('LPH'); }
@@ -557,7 +616,7 @@
 
   buildDash();
   window.App = { S, M, num, has, battery, batteryState, fuelRate, airFlow, consumptionNow, engineRunning, job, buildDash, setPriorities,
-    connect, calibrateBattery, FUELS, available, get vcal() { return vcal; } };
+    connect, calibrateBattery, voltageStatus, resetAutoVoltage, FUELS, available, get vcal() { return vcal; } };
   window.PainelOBD = { S, connect };
   if (/demo/.test(location.hash)) setTimeout(() => connect('demo'), 300);
 })();

@@ -88,6 +88,7 @@
     <section class="pane" id="more-pane">
       <div class="menu">
         <button data-go="garage-pane"><i>⛽</i><div><b>Garagem</b><small>Abastecimentos, hodômetro e manutenções</small></div></button>
+        <button data-go="gastos-pane"><i>R$</i><div><b>Relatório de gastos</b><small>Por mês, por posto, preço do litro e custo por km</small></div></button>
         <button data-go="perf-pane"><i>⏱</i><div><b>Desempenho</b><small>0–100 km/h e retomadas</small></div></button>
         <button id="btn-hud"><i>◐</i><div><b>Modo HUD</b><small>Reflete a velocidade no para-brisa</small></div></button>
         <button data-go="custom-pane"><i>▦</i><div><b>Personalizar painel</b><small>Escolha os mostradores e blocos</small></div></button>
@@ -110,12 +111,30 @@
       <div class="section-title" style="display:flex;justify-content:space-between;align-items:center">Manutenção <span><button class="btn mini" id="btn-maint-csv">Planilha</button> <button class="btn mini accent" id="btn-maint-add">Adicionar</button></span></div>
       <div class="card" id="maint-list"></div>
       <div class="section-title" style="display:flex;justify-content:space-between;align-items:center">Abastecimentos <span><button class="btn mini" id="btn-fuel-csv">Planilha</button> <button class="btn mini accent" id="btn-fuel-add">Registrar</button></span></div>
+      <button class="btn import-btn" data-go="gastos-pane" style="margin:0 0 8px">Ver relatório de gastos</button>
       <div id="calib-box"></div>
       <div class="card" id="fuel-sum"></div>
       <div class="card" id="fuel-list" style="margin-top:8px"></div>
       <div class="section-title" style="display:flex;justify-content:space-between;align-items:center">Serviços e despesas <span><button class="btn mini" id="btn-svc-csv">Planilha</button> <button class="btn mini accent" id="btn-svc-add">Registrar</button></span></div>
       <div class="card" id="svc-sum"></div>
       <div class="card" id="svc-list" style="margin-top:8px"></div>
+    </section>
+
+
+    <!-- RELATÓRIO DE GASTOS -->
+    <section class="pane" id="gastos-pane">
+      <button class="back" data-go="more-pane">‹ Mais</button>
+      <div class="seg wrap" id="gastos-per"></div>
+      <div class="card" id="gastos-sum"></div>
+      <div class="section-title" style="display:flex;justify-content:space-between;align-items:center">Gasto por mês <span class="legend"><i style="background:#1fd4ff"></i>combustível <i style="background:#ffb23e"></i>serviços</span></div>
+      <div class="card chart-card"><canvas id="gastos-bars"></canvas></div>
+      <div class="section-title">Preço do litro</div>
+      <div class="card chart-card"><canvas id="gastos-price"></canvas></div>
+      <div class="section-title" style="display:flex;justify-content:space-between;align-items:center">Mês a mês <button class="btn mini" id="btn-gastos-csv">Exportar planilha</button></div>
+      <div class="card" id="gastos-months"></div>
+      <div class="section-title">Por posto</div>
+      <div class="card" id="gastos-stations"></div>
+      <p class="hint">Km rodados e custo por km usam o hodômetro dos abastecimentos e serviços. O consumo real considera só os trechos de tanque cheio a tanque cheio.</p>
     </section>
 
     <!-- DESEMPENHO -->

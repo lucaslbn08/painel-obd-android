@@ -312,24 +312,60 @@
       if (v && v.km >= 0) { Odo.set(v.km); toast('Hodômetro atualizado'); render(); }
     };
 
-    async function editFuel(e) {
-      const isNew = !e; e = e || { id: uid(), date: today(), km: Odo.value() != null ? Math.round(Odo.value()) : null, full: true, fuel: settings.fuel === 'flex' ? 'gasolina' : settings.fuel };
+    // Abastecimento: preço por litro, litros e valor pago. Preencha dois e o app calcula o terceiro.
+    async function editFuel(e, draft) {
+      const isNew = !e || draft && draft.isNew;
+      const all = store.json('fuelLogs', []);
+      const lastOf = fuel => { const l = all.filter(x => x.fuel === fuel && x.price).sort((a, b) => a.date.localeCompare(b.date)); return l.length ? l[l.length - 1] : null; };
+      e = e || { id: uid(), date: today(), km: Odo.value() != null ? Math.round(Odo.value()) : null, full: true, fuel: settings.fuel === 'flex' ? 'gasolina' : settings.fuel };
+      if (isNew && !draft) { const last = lastOf(e.fuel); if (last) { e.price = last.price; e.station = last.station; } }
+      const d = draft || e;
+      const counts = {}; all.forEach(x => { if (x.station) counts[x.station] = (counts[x.station] || 0) + 1; });
+      const stations = Object.keys(counts).sort((a, b) => counts[b] - counts[a]);
+      const r3 = v => (v == null ? null : Math.round(v * 1000) / 1000);
       const v = await form(isNew ? 'Registrar abastecimento' : 'Editar abastecimento', [
-        { key: 'date', label: 'Data', type: 'date', value: e.date },
-        { key: 'km', label: 'Hodômetro (km do painel)', type: 'number', value: e.km, suffix: 'km', required: true },
-        { key: 'liters', label: 'Litros', type: 'number', value: e.liters, suffix: 'L', required: true },
-        { key: 'total', label: 'Valor pago', type: 'number', value: e.total, suffix: 'R$', required: true },
-        { key: 'fuel', label: 'Combustível', type: 'select', value: e.fuel, options: Object.entries(App.FUELS).filter(([k]) => k !== 'flex').map(([k, f]) => [k, f.label]) },
-        { key: 'full', label: 'Tanque cheio', type: 'toggle', value: e.full, hint: 'Marque quando encher o tanque: é assim que o app calcula o consumo real.' }
-      ], { extra: isNew ? [] : [['Excluir', 'danger', 'del']] });
+        { key: 'date', label: 'Data', type: 'date', value: d.date },
+        { key: 'km', label: 'Hodômetro (km do painel)', type: 'number', value: d.km, suffix: 'km', required: true },
+        { key: 'fuel', label: 'Combustível', type: 'select', value: d.fuel, options: Object.entries(App.FUELS).filter(([k]) => k !== 'flex').map(([k, x]) => [k, x.label]) },
+        { key: 'price', label: 'Preço do litro', type: 'number', value: r3(d.price), suffix: 'R$/L', hint: 'Já vem com o último preço que você pagou. Preencha 2 dos 3 campos (preço, litros, valor) e o terceiro é calculado sozinho.' },
+        { key: 'total', label: 'Valor pago', type: 'number', value: d.total != null ? Math.round(d.total * 100) / 100 : null, suffix: 'R$' },
+        { key: 'liters', label: 'Litros', type: 'number', value: r3(d.liters), suffix: 'L' },
+        { key: 'station', label: 'Posto', type: 'text', value: d.station || '', list: stations, placeholder: 'Nome do posto (opcional)' },
+        { key: 'full', label: 'Tanque cheio', type: 'toggle', value: d.full, hint: 'Marque quando encher o tanque: é assim que o app calcula o consumo real.' }
+      ], {
+        extra: isNew ? [] : [['Excluir', 'danger', 'del']],
+        setup: els => {
+          // ordem dos campos mexidos: o campo calculado é o que não foi mexido por último
+          const order = d.price != null ? ['price'] : [];
+          const val = k => parseNum(els[k].value);
+          const put = (k, x, dec) => { els[k].value = x == null || !isFinite(x) ? '' : String(Math.round(x * 10 ** dec) / 10 ** dec).replace('.', ','); els[k].classList.add('calc'); };
+          for (const k of ['price', 'total', 'liters']) els[k].addEventListener('input', () => {
+            els[k].classList.remove('calc');
+            const i = order.indexOf(k); if (i >= 0) order.splice(i, 1); order.push(k);
+            const given = order.slice(-2), target = ['price', 'total', 'liters'].find(x => !given.includes(x));
+            if (given.length < 2 || given.some(x => !(val(x) > 0))) return;
+            if (target === 'total') put('total', val('price') * val('liters'), 2);
+            if (target === 'liters') put('liters', val('total') / val('price'), 3);
+            if (target === 'price') put('price', val('total') / val('liters'), 3);
+          });
+        }
+      });
       if (!v) return;
-      let l = store.json('fuelLogs', []).filter(x => x.id !== e.id);
-      if (v._action !== 'del') {
-        const n = { id: e.id, date: v.date || today(), km: v.km, liters: v.liters, total: v.total, price: v.liters ? v.total / v.liters : null, fuel: v.fuel, full: v.full };
-        l.push(n);
-        if (Odo.value() == null || n.km > Odo.value()) Odo.set(n.km);
+      let l = all.filter(x => x.id !== e.id);
+      if (v._action === 'del') { store.put('fuelLogs', l); render(); return; }
+      let { price, total, liters } = v;
+      if (!(price > 0) && total > 0 && liters > 0) price = total / liters;
+      if (!(total > 0) && price > 0 && liters > 0) total = price * liters;
+      if (!(liters > 0) && price > 0 && total > 0) liters = total / price;
+      if (!(price > 0 && total > 0 && liters > 0)) {
+        toast('Preencha 2 destes 3: preço do litro, valor pago ou litros', 4000);
+        return editFuel(isNew ? null : e, { ...v, isNew, id: e.id });
       }
+      const fuelName = isNew || v.fuel !== e.fuel ? null : e.fuelName;
+      l.push({ ...e, id: e.id, date: v.date || today(), km: v.km, liters, total, price, fuel: v.fuel, fuelName, station: (v.station || '').trim(), full: v.full });
+      if (Odo.value() == null || v.km > Odo.value()) Odo.set(v.km);
       store.put('fuelLogs', l); render();
+      toast(isNew ? `Abastecimento salvo: ${fmt(liters, 2)} L a ${money(price)}/L` : 'Abastecimento atualizado');
     }
     $('btn-fuel-add').onclick = () => editFuel();
     $('fuel-list').addEventListener('click', e => { const r = e.target.closest('.fuel'); if (r) editFuel(store.json('fuelLogs', []).find(x => x.id === r.dataset.id)); });
@@ -382,9 +418,140 @@
     $('btn-fuel-csv').onclick = () => exportOne('abastecimentos', fuelCsv());
     $('btn-maint-csv').onclick = () => exportOne('manutencoes', maintCsv());
     on('pane', id => { if (id === 'garage-pane') render(); });
-    return { render, lastPrice, dueList, fuelCsv, maintCsv, servicesCsv, maintStatus, leftText, importDrivvo };
+    return { render, lastPrice, dueList, fuelCsv, maintCsv, servicesCsv, maintStatus, leftText, importDrivvo, fuels, services, fuelStats };
   })();
   window.Garage = Garage;
+
+
+  /* ============================== RELATÓRIO DE GASTOS ============================== */
+  const Gastos = (() => {
+    const PER = [['mes', 'Este mês'], ['3m', '3 meses'], ['6m', '6 meses'], ['12m', '12 meses'], ['ano', 'Este ano'], ['tudo', 'Tudo']];
+    const MES = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez'];
+    let period = store.get('gastosPer') || '12m';
+    const ym = d => d.slice(0, 7);
+    const mLabel = k => `${MES[+k.slice(5, 7) - 1]}/${k.slice(2, 4)}`;
+    const nextM = k => { let y = +k.slice(0, 4), m = +k.slice(5, 7) + 1; if (m > 12) { m = 1; y++; } return `${y}-${String(m).padStart(2, '0')}`; };
+    function fromMonth(allFirst) {
+      const n = new Date(), y = n.getFullYear(), m = n.getMonth();
+      const back = { mes: 0, '3m': 2, '6m': 5, '12m': 11 }[period];
+      if (back != null) { const d = new Date(y, m - back, 1); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`; }
+      if (period === 'ano') return `${y}-01`;
+      return allFirst || `${y}-${String(m + 1).padStart(2, '0')}`;
+    }
+    function compute() {
+      const fuels = Garage.fuels(), svcs = Garage.services(), pairs = Garage.fuelStats();
+      const first = [...fuels, ...svcs].map(x => ym(x.date)).sort()[0];
+      const from = fromMonth(first), now = new Date(), to = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+      const months = []; for (let k = from; k <= to; k = nextM(k)) months.push(k);
+      const M = Object.fromEntries(months.map(k => [k, { k, fuel: 0, liters: 0, n: 0, svc: 0, kmPair: 0, lPair: 0 }]));
+      // hodômetro no fim de cada mês (pelo último registro com km até ali)
+      const odoPts = [...fuels, ...svcs.filter(s => s.km)].map(x => [x.date, x.km]).sort((a, b) => a[0].localeCompare(b[0]));
+      const odoAt = k => { let v = null; for (const [d, km] of odoPts) { if (ym(d) <= k) v = v == null ? km : Math.max(v, km); else break; } return v; };
+      const prevK = k => { let y = +k.slice(0, 4), m = +k.slice(5, 7) - 1; if (m < 1) { m = 12; y--; } return `${y}-${String(m).padStart(2, '0')}`; };
+      const inR = d => ym(d) >= from && ym(d) <= to;
+      const st = {}, prices = [];
+      for (const e of fuels) {
+        if (!inR(e.date)) continue;
+        const m = M[ym(e.date)]; m.fuel += e.total || 0; m.liters += e.liters || 0; m.n++;
+        const name = (e.station || '').trim() || '(posto não informado)';
+        const s = (st[name] = st[name] || { name, n: 0, liters: 0, total: 0 }); s.n++; s.liters += e.liters || 0; s.total += e.total || 0;
+        if (e.price) prices.push([e.date, e.price, name]);
+      }
+      for (const x of svcs) if (inR(x.date)) M[ym(x.date)].svc += x.total || 0;
+      for (const id in pairs) { const p = pairs[id]; if (inR(p.to.date)) { const m = M[ym(p.to.date)]; m.kmPair += p.to.km - p.from.km; m.lPair += p.liters; } }
+      for (const k of months) { const a = odoAt(k), b = odoAt(prevK(k)); M[k].km = a != null && b != null && a > b ? a - b : null; }
+      const list = months.map(k => M[k]);
+      const T = list.reduce((t, m) => ({ fuel: t.fuel + m.fuel, liters: t.liters + m.liters, n: t.n + m.n, svc: t.svc + m.svc, km: t.km + (m.km || 0), kmPair: t.kmPair + m.kmPair, lPair: t.lPair + m.lPair }), { fuel: 0, liters: 0, n: 0, svc: 0, km: 0, kmPair: 0, lPair: 0 });
+      const stations = Object.values(st).sort((a, b) => b.total - a.total);
+      const elig = stations.filter(s => s.n >= 2 && s.liters > 0);
+      const cheapest = elig.length > 1 ? elig.reduce((a, b) => (a.total / a.liters <= b.total / b.liters ? a : b)) : null;
+      prices.sort((a, b) => a[0].localeCompare(b[0]));
+      return { from, to, list, T, stations, cheapest, prices };
+    }
+
+    function render() {
+      $('gastos-per').innerHTML = PER.map(([k, l]) => `<button data-p="${k}" class="${k === period ? 'on' : ''}">${l}</button>`).join('');
+      const R = compute(), T = R.T, total = T.fuel + T.svc;
+      const nMonths = R.list.length || 1;
+      const lo = R.prices.length ? R.prices.reduce((a, b) => (b[1] < a[1] ? b : a)) : null, hi = R.prices.length ? R.prices.reduce((a, b) => (b[1] > a[1] ? b : a)) : null;
+      $('gastos-sum').innerHTML = `<div class="stats">
+        <div><b class="num">${moneyShort(total)}</b><span>gasto total</span></div>
+        <div><b class="num">${moneyShort(T.fuel)}</b><span>combustível</span></div>
+        <div><b class="num">${moneyShort(T.svc)}</b><span>serviços e despesas</span></div>
+        <div><b class="num">${moneyShort(total / nMonths)}</b><span>média por mês</span></div>
+        <div><b class="num">${T.km ? money(total / T.km) : '—'}</b><span>custo por km</span></div>
+        <div><b class="num">${T.km ? fmtInt(T.km) : '—'}</b><span>km rodados</span></div>
+        <div><b class="num">${fmt(T.liters, 0)}</b><span>litros (${T.n} abast.)</span></div>
+        <div><b class="num">${T.liters ? money(T.fuel / T.liters) : '—'}</b><span>preço médio/L</span></div>
+        <div><b class="num">${T.lPair ? fmt(T.kmPair / T.lPair, 1) : '—'}</b><span>km/L real</span></div>
+      </div>${lo ? `<p class="hint" style="margin:8px 14px 12px">Litro mais barato: <b>${money(lo[1])}</b> em ${dateBR(lo[0])} (${esc(lo[2])}) · mais caro: <b>${money(hi[1])}</b> em ${dateBR(hi[0])} (${esc(hi[2])})</p>` : ''}`;
+      requestAnimationFrame(() => {
+        barChart($('gastos-bars'), R.list.map(m => mLabel(m.k)), [R.list.map(m => m.fuel), R.list.map(m => m.svc)], ['#1fd4ff', '#ffb23e']);
+        lineChart($('gastos-price'), R.prices.map(p => [new Date(p[0]).getTime(), p[1]]));
+      });
+      $('gastos-months').innerHTML = R.list.slice().reverse().map(m => `
+        <div class="row"><div class="n"><b>${mLabel(m.k)}</b><small>${m.n ? `${fmt(m.liters, 1)} L · ${money(m.fuel / m.liters)}/L` : 'sem abastecimento'}${m.km ? ` · ${fmtInt(m.km)} km` : ''}${m.lPair ? ` · ${fmt(m.kmPair / m.lPair, 1)} km/L` : ''}</small></div>
+        <div class="val"><b class="num">${money(m.fuel + m.svc)}</b><small class="num">${m.svc ? `comb. ${moneyShort(m.fuel)} · serv. ${moneyShort(m.svc)}` : ''}</small></div></div>`).join('') || '<div class="empty">Sem dados no período</div>';
+      $('gastos-stations').innerHTML = R.stations.length ? R.stations.map(s => `
+        <div class="row"><div class="n"><b>${esc(s.name)}${R.cheapest === s ? ' <span class="pill ok">MAIS BARATO</span>' : ''}</b><small>${s.n} abastecimento(s) · ${fmt(s.liters, 1)} L</small></div>
+        <div class="val"><b class="num">${money(s.liters ? s.total / s.liters : null)}</b><span class="u">/L</span><small class="num">${money(s.total)} no total</small></div></div>`).join('') : '<div class="empty">Sem abastecimentos no período</div>';
+      Gastos.last = R;
+    }
+
+    function toCsv() {
+      const R = Gastos.last || compute();
+      const rows = R.list.map(m => [mLabel(m.k), m.fuel, m.liters, m.liters ? m.fuel / m.liters : '', m.svc, m.fuel + m.svc, m.km, m.lPair ? m.kmPair / m.lPair : '', m.km ? (m.fuel + m.svc) / m.km : '']);
+      const T = R.T;
+      rows.push(['TOTAL', T.fuel, T.liters, T.liters ? T.fuel / T.liters : '', T.svc, T.fuel + T.svc, T.km || '', T.lPair ? T.kmPair / T.lPair : '', T.km ? (T.fuel + T.svc) / T.km : '']);
+      let out = csv(['Mês', 'Combustível (R$)', 'Litros', 'Preço médio (R$/L)', 'Serviços e despesas (R$)', 'Total (R$)', 'Km rodados', 'Consumo real (km/L)', 'Custo por km (R$)'], rows);
+      out += '\n\n' + csv(['Posto', 'Abastecimentos', 'Litros', 'Gasto (R$)', 'Preço médio (R$/L)'], R.stations.map(s => [s.name, s.n, s.liters, s.total, s.liters ? s.total / s.liters : '']));
+      return out;
+    }
+
+    $('gastos-per').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; period = b.dataset.p; store.set('gastosPer', period); render(); });
+    $('btn-gastos-csv').onclick = () => exportOne('relatorio_gastos', toCsv());
+    on('pane', id => { if (id === 'gastos-pane') render(); });
+    return { render, toCsv, compute };
+  })();
+
+  /* ---------- gráficos simples (canvas) ---------- */
+  function prepCanvas(cv) {
+    const d = Math.min(window.devicePixelRatio || 1, 3), w = cv.clientWidth, h = cv.clientHeight;
+    cv.width = w * d; cv.height = h * d; const g = cv.getContext('2d'); g.setTransform(d, 0, 0, d, 0, 0);
+    g.clearRect(0, 0, w, h); g.font = '10px Roboto, sans-serif'; return [g, w, h];
+  }
+  function barChart(cv, labels, series, colors) {
+    const [g, w, h] = prepCanvas(cv);
+    const tot = labels.map((_, i) => series.reduce((s, a) => s + (a[i] || 0), 0)), max = Math.max(1, ...tot);
+    const L = 44, B = 22, T = 10, gw = w - L - 8, gh = h - B - T, bw = gw / labels.length;
+    const step = Math.pow(10, Math.floor(Math.log10(max))) * (max / Math.pow(10, Math.floor(Math.log10(max))) > 5 ? 2 : 1);
+    g.textAlign = 'right'; g.textBaseline = 'middle';
+    for (let v = 0; v <= max * 1.001; v += step) {
+      const y = T + gh - v / max * gh; g.strokeStyle = '#1f2b38'; g.beginPath(); g.moveTo(L, y); g.lineTo(w - 8, y); g.stroke();
+      g.fillStyle = '#7f8d9b'; g.fillText(v >= 1000 ? (v / 1000).toLocaleString('pt-BR') + ' mil' : String(v), L - 6, y);
+    }
+    labels.forEach((lab, i) => {
+      let y = T + gh;
+      series.forEach((a, si) => { const v = a[i] || 0, bh = v / max * gh; g.fillStyle = colors[si]; g.fillRect(L + i * bw + bw * 0.18, y - bh, bw * 0.64, bh); y -= bh; });
+      const every = Math.max(1, Math.ceil(labels.length / Math.max(1, Math.floor(gw / 38))));
+      if ((labels.length - 1 - i) % every === 0) { g.fillStyle = '#7f8d9b'; g.textAlign = 'center'; g.fillText(lab, L + i * bw + bw / 2, h - 9); }
+    });
+  }
+  function lineChart(cv, pts) {
+    const [g, w, h] = prepCanvas(cv);
+    if (pts.length < 2) { g.fillStyle = '#7f8d9b'; g.textAlign = 'center'; g.font = '12px Roboto, sans-serif'; g.fillText('Registre abastecimentos para ver o preço ao longo do tempo', w / 2, h / 2); return; }
+    let lo = Math.min(...pts.map(p => p[1])), hi = Math.max(...pts.map(p => p[1])); if (hi - lo < 0.05) { lo -= 0.1; hi += 0.1; }
+    const pad = (hi - lo) * 0.15; lo -= pad; hi += pad;
+    const t0 = pts[0][0], t1 = pts[pts.length - 1][0] || t0 + 1, L = 44, B = 22, T = 10, gw = w - L - 10, gh = h - B - T;
+    const X = t => L + (t - t0) / Math.max(1, t1 - t0) * gw, Y = v => T + (1 - (v - lo) / (hi - lo)) * gh;
+    g.textAlign = 'right'; g.textBaseline = 'middle';
+    for (let i = 0; i <= 3; i++) { const v = lo + (hi - lo) * i / 3, y = Y(v); g.strokeStyle = '#1f2b38'; g.beginPath(); g.moveTo(L, y); g.lineTo(w - 10, y); g.stroke(); g.fillStyle = '#7f8d9b'; g.fillText(v.toFixed(2).replace('.', ','), L - 6, y); }
+    g.textAlign = 'center';
+    [t0, (t0 + t1) / 2, t1].forEach(t => { const d = new Date(t); g.fillText(`${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getFullYear()).slice(2)}`, Math.min(w - 30, Math.max(L + 20, X(t))), h - 9); });
+    g.beginPath(); pts.forEach((p, i) => (i ? g.lineTo(X(p[0]), Y(p[1])) : g.moveTo(X(p[0]), Y(p[1]))));
+    g.strokeStyle = '#1fd4ff'; g.lineWidth = 2; g.lineJoin = 'round'; g.stroke();
+    pts.forEach(p => { g.beginPath(); g.arc(X(p[0]), Y(p[1]), 2.6, 0, Math.PI * 2); g.fillStyle = '#1fd4ff'; g.fill(); });
+  }
 
   /* ============================== ALERTAS ============================== */
   const Alerts = (() => {
@@ -671,7 +838,8 @@
         ${num('consFactor', 'Ajuste fino do consumo', Math.round(settings.consFactor * 100), '%', 'O app ajusta sozinho quando você registra dois abastecimentos com tanque cheio.')}
       </div>
       <div class="section-title">Bateria</div>
-      <div class="card form-card"><div class="field"><span>Calibração da leitura do adaptador</span><small>${App.vcal !== 1 ? `Correção ativa: ${fmt((App.vcal - 1) * 100, 1)}%` : 'Sem calibração.'} Toque no bloco “Bateria” do painel com o carro conectado para calibrar com um multímetro.</small></div></div>
+      <div class="card form-card"><div class="field"><span>Leitura da tensão</span><small>${esc(App.voltageStatus())}</small>
+        <div class="actions" style="margin-top:8px"><button class="btn mini" id="btn-vauto">Refazer correção automática</button><button class="btn mini" id="btn-vmanual">Calibrar com multímetro</button></div></div></div>
       <div class="section-title">Alertas</div>
       <div class="card form-card">
         ${tog('alerts.sound', 'Som', a.sound)}${tog('alerts.voice', 'Voz', a.voice, 'Fala o alerta em português.')}${tog('alerts.vib', 'Vibração', a.vib)}
@@ -717,13 +885,15 @@
   $('settings-pane').addEventListener('click', async e => {
     const id = e.target.id;
     if (id === 'btn-alert-test') Alerts.test();
+    if (id === 'btn-vauto') { App.resetAutoVoltage(true); toast('Vai aprender de novo: deixe o motor ligado e quente por uns 2 minutos'); renderSettings(); }
+    if (id === 'btn-vmanual') App.calibrateBattery();
     if (id === 'btn-forget') { store.set('device', ''); store.set('deviceName', ''); renderSettings(); toast('Adaptador esquecido'); }
     if (id === 'btn-backup') backup();
     if (id === 'btn-restore') $('restore-file').click();
     if (id === 'btn-export-all') exportAll();
     if (id === 'btn-import2') $('import-file').click();
     if (id === 'btn-wipe' && (await dialog('Apagar todos os dados?', 'Viagens, abastecimentos, serviços, manutenções, testes, hodômetro e ajustes serão apagados deste celular. Faça um backup antes se quiser guardar.', [['Cancelar', ''], ['Apagar tudo', 'danger']])) === 1) {
-      ['trips', 'tripCur', 'fuelLogs', 'maint', 'services', 'odo', 'perf', 'settings', 'vcal', 'maintAlertDay'].forEach(k => localStorage.removeItem(k));
+      ['trips', 'tripCur', 'fuelLogs', 'maint', 'services', 'odo', 'perf', 'settings', 'vcal', 'vauto', 'maintAlertDay'].forEach(k => localStorage.removeItem(k));
       location.reload();
     }
   });
@@ -731,7 +901,7 @@
   on('pane', id => { if (id === 'settings-pane') renderSettings(); });
 
   /* ============================== EXPORTAR E BACKUP ============================== */
-  const KEYS = ['settings', 'trips', 'fuelLogs', 'maint', 'services', 'odo', 'perf', 'vcal', 'device', 'deviceName'];
+  const KEYS = ['settings', 'trips', 'fuelLogs', 'maint', 'services', 'vauto', 'odo', 'perf', 'vcal', 'device', 'deviceName'];
   async function exportOne(name, text) {
     const file = `${name}_${stamp()}.csv`;
     const where = await Files.save(file, text, 'text/csv');
@@ -740,8 +910,8 @@
   }
   async function exportAll() {
     const s = stamp(), out = [];
-    for (const [n, t] of [['viagens', Trips.toCsv()], ['abastecimentos', Garage.fuelCsv()], ['manutencoes', Garage.maintCsv()], ['servicos', Garage.servicesCsv()]]) out.push(await Files.save(`${n}_${s}.csv`, t, 'text/csv'));
-    dialog('Planilhas salvas', `4 arquivos salvos:\n\n${out.join('\n')}`);
+    for (const [n, t] of [['relatorio_gastos', Gastos.toCsv()], ['viagens', Trips.toCsv()], ['abastecimentos', Garage.fuelCsv()], ['manutencoes', Garage.maintCsv()], ['servicos', Garage.servicesCsv()]]) out.push(await Files.save(`${n}_${s}.csv`, t, 'text/csv'));
+    dialog('Planilhas salvas', `5 arquivos salvos:\n\n${out.join('\n')}`);
   }
   async function backup() {
     const data = {}; KEYS.forEach(k => (data[k] = localStorage.getItem(k)));
@@ -764,5 +934,5 @@
     r.readAsText(file);
   }
 
-  window.Features = { Trips, Garage, Alerts, Perf, Hud, Report, Odo, backup, exportAll };
+  window.Features = { Trips, Garage, Gastos, Alerts, Perf, Hud, Report, Odo, backup, exportAll };
 })();
